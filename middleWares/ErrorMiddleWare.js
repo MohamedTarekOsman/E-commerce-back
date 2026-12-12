@@ -9,7 +9,7 @@ const globalError=(err,req,res,next) => {
     if(process.env.NODE_ENV==='development'){
         sendErrorForDev(err,res)
     }else{
-        if(err.name==='jsonWebTokenError'){
+        if(err.name==='JsonWebTokenError'||err.name==='TokenExpiredError'){
             err=handlejwtInvalidSignature();
         }
         sendErrorForProd(err,res)
