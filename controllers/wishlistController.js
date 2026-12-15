@@ -1,6 +1,8 @@
 const asyncHandler = require('express-async-handler');
+const mongoose = require('mongoose');
 const ApiError = require('../utilities/ApiError');
 const User = require("../models/userModel");
+const Product = require("../models/productModel");
 
 
 
@@ -8,9 +10,22 @@ const User = require("../models/userModel");
 //@route    POST /api/v1/wishlist
 //@access   Protected/User
 const addProductToWishList=asyncHandler(async(req,res,next)=>{
+    const { productId } = req.body;
+    if(!productId){
+        return next(new ApiError('productId is required',400))
+    }
+    if(!mongoose.Types.ObjectId.isValid(productId)){
+        return next(new ApiError('invalid product id',400))
+    }
+    // only real products may enter a wishlist: a dead id here used to leave broken cards behind
+    const product = await Product.findById(productId)
+    if(!product){
+        return next(new ApiError('there is no product with this id',404))
+    }
+
     // $addToSet => add product id to wishlist array if prductId is not exist in wishlist array
     const user =await User.findByIdAndUpdate(req.user._id,{
-        $addToSet:{wishlist:req.body.productId}
+        $addToSet:{wishlist:productId}
     },{
         new:true,
         runValidators:true
