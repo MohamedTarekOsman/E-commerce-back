@@ -51,9 +51,12 @@ const signUp=asyncHandler(async(req,res,next)=>{
 //@access   Public
 const logIn=asyncHandler(async(req,res,next)=>{
     //check if user already exists in database
-    const user=await User.findOne({email:req.body.email})
+    const user=await User.findOne({email:req.body.email}).select('+password')
     if(!user||!(await bcrypt.compare(req.body.password,user.password))){
         return next(new ApiError('incorrect email or password',401))
+    }
+    if(user.active===false){
+        return next(new ApiError('this account has been deactivated',403))
     }
 
     res.status(201).json({status:'success',data:publicUser(user),token:signToken(user)});
@@ -77,6 +80,9 @@ const protect=asyncHandler(async(req,res,next)=>{
     const currentUser=await User.findById(decoded.userId);
     if(!currentUser){
         return next(new ApiError("the user that belongs to this token doesn't exist",401))
+    }
+    if(currentUser.active===false){
+        return next(new ApiError('this account has been deactivated',403))
     }
 
     //(4)check if user change his password after token created
