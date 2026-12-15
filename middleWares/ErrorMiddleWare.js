@@ -12,6 +12,10 @@ const globalError=(err,req,res,next) => {
         if(err.name==='JsonWebTokenError'||err.name==='TokenExpiredError'){
             err=handlejwtInvalidSignature();
         }
+        // a wrong or oversized upload field is a bad request, not a server fault
+        if(err.name==='MulterError'){
+            err=new ApiError(err.message,400);
+        }
         sendErrorForProd(err,res)
     }
 }
