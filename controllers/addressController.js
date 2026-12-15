@@ -1,5 +1,6 @@
 const asyncHandler = require('express-async-handler');
 const User = require("../models/userModel");
+const ApiError = require("../utilities/ApiError");
 
 
 
@@ -47,12 +48,17 @@ const updateAddress = asyncHandler(async (req, res, next) => {
     const user = await User.findById(req.user._id);
   
     const address = user.addresses.id(req.params.addressId);
+    if (!address) {
+      return next(new ApiError('there is no address with this id', 404));
+    }
   
-    address.alias = req.body.alias || address.alias;
+    // the stored field is spelled "alies" (the frontend reads and sends it that way);
+    // "alias" is accepted too so either spelling works
+    address.alies = req.body.alies || req.body.alias || address.alies;
     address.details = req.body.details || address.details;
     address.phone = req.body.phone || address.phone;
     address.city = req.body.city || address.city;
-    address.postalCode = req.body.postalCode || address.postalCode;
+    address.postalCode = req.body.postalCode || req.body.posalCode || address.postalCode;
   
     await user.save();
   
@@ -70,6 +76,9 @@ const getAddress = asyncHandler(async (req, res, next) => {
     const user = await User.findById(req.user._id);
   
     const address = user.addresses.id(req.params.addressId);
+    if (!address) {
+      return next(new ApiError('there is no address with this id', 404));
+    }
   
     return res.status(200).json({
       status: 'success',
