@@ -6,7 +6,10 @@ const router = express.Router();
 
 router.use(authController.protect)
 
-router.get('/checkout-session/:cartId',authController.allowedTo('user'),chekoutSession)
+// GET is what the shop calls today; POST lets a caller send the shipping address
+router.route('/checkout-session/:cartId')
+    .get(authController.allowedTo('user'),chekoutSession)
+    .post(authController.allowedTo('user'),chekoutSession)
 
 router.route('/:cartId')
 .post(authController.allowedTo('user'),createCashOrder)
