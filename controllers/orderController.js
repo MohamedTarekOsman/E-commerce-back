@@ -223,6 +223,8 @@ const chekoutSession=asyncHandler(async(req,res,next)=>{
         client_reference_id: req.params.cartId,
         // the shop's own checkout page does not send an address, so Stripe collects it
         shipping_address_collection: { allowed_countries: ['EG'] },
+        // a delivery needs a phone number, the same way a cash order carries one
+        phone_number_collection: { enabled: true },
         metadata: {
             user_id: String(req.user._id),
             cart_id: String(cart._id),
