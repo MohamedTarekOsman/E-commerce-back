@@ -7,25 +7,42 @@ const bcrypt=require('bcryptjs');
 const ApiError = require("../utilities/ApiError");
 const sendEmail=require('../utilities/sendEmail');
 
+// never hand the password hash or the reset fields back to the client
+const publicUser=(user)=>{
+    const doc=user.toObject?user.toObject():{...user};
+    delete doc.password;
+    delete doc.passwordResetCode;
+    delete doc.passwordResetExpires;
+    delete doc.passwordResetVerified;
+    delete doc.__v;
+    return doc;
+}
+
+const signToken=(user)=>jwt.sign({userId:user._id},process.env.JWT_SECRET_KEY,{
+    expiresIn:process.env.JWT_EXPIRE_TIME,
+});
+
 //@desc     Signup
 //@route    POST /api/v1/auth/signup
 //@access   Public
 const signUp=asyncHandler(async(req,res,next)=>{
-    //create a new user
-    const user = await User.create({
-        name:req.body.name,
-        email:req.body.email,
-        password:req.body.password,
-        phone:req.body.phone
-    })
+    let user;
+    try {
+        user = await User.create({
+            name:req.body.name,
+            email:req.body.email,
+            password:req.body.password,
+            phone:req.body.phone
+        })
+    } catch (err) {
+        // an email that is already taken is a conflict, not a server error
+        if (err && err.code === 11000) {
+            return next(new ApiError('this email is already registered',409))
+        }
+        throw err;
+    }
 
-    //generate Token
-    const token=jwt.sign({userId:user._id},process.env.JWT_SECRET_KEY,{
-        expiresIn:process.env.JWT_EXPIRE_TIME,
-    });
-
-
-    res.status(201).json({data:user,token});
+    res.status(201).json({status:'success',data:publicUser(user),token:signToken(user)});
 })
 
 
@@ -39,12 +56,7 @@ const logIn=asyncHandler(async(req,res,next)=>{
         return next(new ApiError('incorrect email or password',401))
     }
 
-     //generate Token
-    const token=jwt.sign({userId:user._id},process.env.JWT_SECRET_KEY,{
-        expiresIn:process.env.JWT_EXPIRE_TIME,
-    });
-
-    res.status(201).json({data:user,token});
+    res.status(201).json({status:'success',data:publicUser(user),token:signToken(user)});
 })
 
 //@desc     make sure user is loged in
@@ -95,8 +107,12 @@ const allowedTo=(...roles)=>asyncHandler(async(req,res,next)=>{
 //@route    POST /api/v1/auth/forgotPassword
 //@access   Public
 const forgetPassword=asyncHandler(async(req,res,next)=>{
-    // 1) get user by email 
-    const user=await User.findOne({email:req.body.email});
+    // 1) get user by email (an empty email must never match a random user)
+    const email=(req.body.email||'').trim().toLowerCase();
+    if(!email){
+        return next(new ApiError('email is required',400))
+    }
+    const user=await User.findOne({email});
     if(!user){
         return next(new ApiError('there is no user with this email',404))
     }
@@ -121,12 +137,13 @@ const forgetPassword=asyncHandler(async(req,res,next)=>{
         message,
       });
     } catch (err) {
+      console.error('reset code email failed:',err && err.message);
       user.passwordResetCode = undefined;
       user.passwordResetExpires = undefined;
       user.passwordResetVerified = undefined;
   
       await user.save();
-      return next(new ApiError(err, 500));
+      return next(new ApiError('the reset code could not be emailed right now, please try again later', 503));
     }
 
     res
@@ -138,6 +155,9 @@ const forgetPassword=asyncHandler(async(req,res,next)=>{
 //@route    POST /api/v1/auth/verifyResetCode
 //@access   Public
 const veriyPassResetCode=asyncHandler(async(req,res,next)=>{
+    if(!req.body.resetCode){
+        return next(new ApiError('reset code is required',400))
+    }
     // 1)get user based on reset code and expiration date
     const hashedResetCode=crypto.createHash('sha256').update(req.body.resetCode).digest('hex');
     const user=await User.findOne({
@@ -145,7 +165,7 @@ const veriyPassResetCode=asyncHandler(async(req,res,next)=>{
     passwordResetExpires:{$gt :Date.now()}
     })
     if(!user){
-        return next(new ApiError('Reset code invalied or expired', 500));
+        return next(new ApiError('reset code is invalid or has expired', 400));
     }
     // 2)reset code valid
     user.passwordResetVerified=true;
@@ -156,21 +176,29 @@ const veriyPassResetCode=asyncHandler(async(req,res,next)=>{
 })
 
 //@desc     reset password
-//@route    POST /api/v1/auth/resetPassword
+//@route    PUT /api/v1/auth/resetPassword
 //@access   Public
 const resetPassword=asyncHandler(async(req,res,next)=>{
     // 1)get user based on email
-    const user = await User.findOne({email:req.body.email})
+    const email=(req.body.email||'').trim().toLowerCase();
+    if(!email){
+        return next(new ApiError('email is required',400))
+    }
+    if(!req.body.newPassword||req.body.newPassword.length<8){
+        return next(new ApiError('password must be at least 8 characters long.',400))
+    }
+    const user = await User.findOne({email})
     if(!user){
         return next(new ApiError(`there is no user with this email ${req.body.email}`,404));
     }
 
     // 2)check if reset code is verified
     if(!user.passwordResetVerified){
-        return next(new ApiError(`reset code not verified  ${req.body.email}`,400));
+        return next(new ApiError('the reset code has not been verified, please request a new one',400));
     }
 
     user.password=req.body.newPassword;
+    user.passwordChangedAt=Date.now();
     user.passwordResetCode = undefined;
     user.passwordResetExpires = undefined;
     user.passwordResetVerified = undefined;
@@ -178,10 +206,7 @@ const resetPassword=asyncHandler(async(req,res,next)=>{
     await user.save();
 
     //if everything is ok,generate token
-    const token = jwt.sign({userId:user._id},process.env.JWT_SECRET_KEY,{
-        expiresIn:process.env.JWT_EXPIRE_TIME,
-    });
-    res.status(200).json({token});
+    res.status(200).json({status:'success',token:signToken(user)});
 })
 module.exports = {
     signUp,
