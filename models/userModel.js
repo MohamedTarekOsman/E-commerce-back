@@ -25,7 +25,9 @@ const userSchema =new mongoose.Schema({
     password:{
         type:String,
         required: [true,'password required'],
-        minlength:[8,'TOO Short Password']
+        minlength:[8,'TOO Short Password'],
+        // never hand the hash back in any API response; auth code opts in with .select('+password')
+        select:false
     },
     passwordChangedAt:{
         type:Date
@@ -59,7 +61,7 @@ const userSchema =new mongoose.Schema({
         details:{type:String},
         phone:{type:String},
         city:{type:String},
-        posalCode:{type:String},
+        postalCode:{type:String},
     }]
 },{
     timestamps:true
