@@ -45,6 +45,11 @@ const orderSchema =new mongoose.Schema({
         enum:['card','cash'],
         default:'cash'
     },
+    // the Stripe checkout session that paid for this order (one session, one order)
+    stripeSessionId:{
+        type:String,
+        index:true,
+    },
     isPaid:{
         type:Boolean,
         default:false,
