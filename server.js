@@ -92,11 +92,8 @@ const server=app.listen(port,() => {
 
 //Handel Rejection outside of express
 process.on("unhandledRejection",(err)=>{
-    console.error(`unhandledRejection Errors : ${err.name}|${err.message}`);
-    server.close(()=>{
-        console.error(`Shutting down ....`)
-        process.exit(1);
-    })
-    
+    // a rejected promise must never take the whole API down for every other user;
+    // log it and keep serving, the request that caused it still fails on its own
+    console.error(`unhandledRejection Errors : ${err && err.name}|${err && err.message}`);
 })
 
