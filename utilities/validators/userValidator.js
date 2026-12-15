@@ -36,7 +36,7 @@ const createUserValidator=(req, res, next)=> {
     }
     const result = schema.validate(req.body, options)
     if(req.body.password !== req.body.passwordConfirm) {
-        throw new Error(`Invalid password: ${req.body.password}`)
+        return res.status(400).json({status:'fail',message:'password and passwordConfirm do not match'})
     }
     if (result.error) {
         return res.status(400).json(result.error.details)
@@ -129,10 +129,8 @@ const changeUserPasswordValidator=async(req, res, next)=>{
             'string.min': 'password  must be at least 8 characters long.',
             'any.required': 'password is required.',
         }),
-        currentPassword: Joi.string().required().messages({
-            'string.min': 'currentPassword  must be at least 8 characters long.',
-            'any.required': 'currentPassword is required.',
-        }),
+        // an admin resetting another user's password cannot know the old one
+        currentPassword: Joi.string().optional().allow('', null),
         passwordConfirm: Joi.string().required().messages({
             'string.min': 'Confirm password  must be at least 8 characters long.',
             'any.required': 'Confirm password is required.',
@@ -145,17 +143,20 @@ const changeUserPasswordValidator=async(req, res, next)=>{
     }
     const validationInput = { id: req.params.id, ...req.body };
     const result = schema.validate(validationInput, options);
-    const user=await User.findById(req.params.id)
+    const user=await User.findById(req.params.id).select('+password')
     if(!user){
-        return res.status(400).json(`there is no user with id ${req.params.id}`)
+        return res.status(404).json({status:'fail',message:`there is no user with id ${req.params.id}`})
     }
-    const isCorrectPassword=await bcrypt.compare(req.body.currentPassword,user.password)
-    console.log(isCorrectPassword)
-    if(!isCorrectPassword){
-        return res.status(400).json(`Incorrect currentPassword`)
+    // an admin resetting someone else's password does not know the old one, so
+    // currentPassword is only checked when the caller actually sends it
+    if(req.body.currentPassword){
+        const isCorrectPassword=await bcrypt.compare(req.body.currentPassword,user.password)
+        if(!isCorrectPassword){
+            return res.status(400).json({status:'fail',message:'Incorrect currentPassword'})
+        }
     }
     if(req.body.password !== req.body.passwordConfirm) {
-        return res.status(400).json(`Invalid confirm password: ${req.body.passwordConfirm}`)
+        return res.status(400).json({status:'fail',message:'password and passwordConfirm do not match'})
     }
     if (result.error) {
         return res.status(400).json(result.error.details)
@@ -184,7 +185,7 @@ const changeUserPasswordValidatorForLogged=async(req, res, next)=>{
       stripUnknown: true, // remove unknown props
     }
     const result = schema.validate(req.body,options);
-    const user=await User.findById(req.user._id)
+    const user=await User.findById(req.user._id).select('+password')
     if(!user){
         return res.status(400).json(`there is no user with id ${req.user._id}`)
     }
@@ -193,7 +194,7 @@ const changeUserPasswordValidatorForLogged=async(req, res, next)=>{
         return res.status(400).json(`Incorrect currentPassword`)
     }
     if(req.body.password !== req.body.passwordConfirm) {
-        return res.status(400).json(`Invalid confirm password: ${req.body.passwordConfirm}`)
+        return res.status(400).json({status:'fail',message:'password and passwordConfirm do not match'})
     }
     if (result.error) {
         return res.status(400).json(result.error.details)
