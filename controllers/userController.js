@@ -43,7 +43,13 @@ const getUser=factory.getOne(User)
 //@desc     Create user
 //@route    POST /api/v1/users
 //@access   Private
-const createUser= factory.createOne(User)
+const createUser=asyncHandler(async(req,res,next)=>{
+    const newUser=await User.create(req.body)
+    // Model.create hands back the document with the hash still on it
+    const safeUser=newUser.toObject()
+    delete safeUser.password
+    res.status(200).json({data: safeUser})
+})
 
 //@desc     Update Specific user
 //@route    PUT /api/v1/users/:id
