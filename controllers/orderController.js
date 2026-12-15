@@ -24,6 +24,10 @@ const createCashOrder= asyncHandler(async(req,res,next)=>{
         console.log(req.params.cartId)
         return next(new ApiError('there is no cart wirh this id',404));
     }
+    // a cart belongs to one user: nobody else may order from it or start a checkout on it
+    if(cart.user && cart.user.toString()!==req.user._id.toString()){
+        return next(new ApiError('this cart does not belong to you',403));
+    }
 
     // 2) get order price dependent on cart price if(coupon applied)
     const cartPrice=cart.totalPriceAfterDiscount?cart.totalPriceAfterDiscount:cart.totalCartPrice
@@ -71,7 +75,18 @@ const findAllOrders= factory.getAll(Order);
 //@desc     get specific order
 //@route    GET /api/v1/orders/:orderId
 //@access   Protected/Admin/Manager
-const findSpecificOrder= factory.getOne(Order);
+const findSpecificOrder=asyncHandler(async(req,res,next)=>{
+    const order=await Order.findById(req.params.id);
+    if(!order){
+        return next(new ApiError(`Document not found for this id : ${req.params.id}`,404));
+    }
+    // a normal user only sees his own orders; admins and managers see every order
+    const orderUserId=order.user && (order.user._id||order.user);
+    if(req.user.role==='user' && orderUserId && orderUserId.toString()!==req.user._id.toString()){
+        return next(new ApiError('you are not allowed to access this order',403));
+    }
+    res.status(200).json({data:order})
+})
 
 
 
@@ -123,6 +138,10 @@ const chekoutSession=asyncHandler(async(req,res,next)=>{
     if(!cart){
         console.log(req.params.cartId)
         return next(new ApiError('there is no cart wirh this id',404));
+    }
+    // a cart belongs to one user: nobody else may order from it or start a checkout on it
+    if(cart.user && cart.user.toString()!==req.user._id.toString()){
+        return next(new ApiError('this cart does not belong to you',403));
     }
 
     // 2) get order price dependent on cart price if(coupon applied)
