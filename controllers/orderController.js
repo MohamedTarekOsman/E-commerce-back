@@ -1,4 +1,3 @@
-const stripe=require('stripe')(process.env.STRIPE_SECRET)
 const Order = require("../models/orderModel");
 const Cart = require("../models/cartModel");
 const Product = require("../models/productModel");
@@ -6,6 +5,57 @@ const ApiError = require("../utilities/ApiError");
 const factory = require('./handlersFactory');
 const asyncHandler = require('express-async-handler');
 const User = require('../models/userModel');
+
+// Stripe is only needed for card checkout, so the client is created on first use:
+// a missing key must not stop the API (cash orders, catalogue) from booting.
+let stripeClient = null;
+const getStripe = () => {
+    if (!process.env.STRIPE_SECRET) return null;
+    if (!stripeClient) stripeClient = require('stripe')(process.env.STRIPE_SECRET);
+    return stripeClient;
+};
+
+// Stripe refuses relative success/cancel URLs, so both are built from the shop's
+// own address. FRONTEND_URL wins; the deployed front end is the fallback.
+const frontendBaseUrl = () =>
+    (process.env.FRONTEND_URL || process.env.CLIENT_URL || 'https://e-commerce-front-woad-phi.vercel.app').replace(/\/+$/, '');
+
+// Stripe metadata is a flat map of strings, so a shipping address is stored as
+// separate keys instead of an object.
+const addressToMetadata = (address) => {
+    const meta = {};
+    if (!address || typeof address !== 'object') return meta;
+    ['details', 'phone', 'city', 'postalCode'].forEach((key) => {
+        const value = address[key];
+        if (value !== undefined && value !== null && String(value).trim() !== '') {
+            meta[`ship_${key}`] = String(value).slice(0, 450);
+        }
+    });
+    return meta;
+};
+
+const metadataToAddress = (meta) => {
+    const address = {};
+    ['details', 'phone', 'city', 'postalCode'].forEach((key) => {
+        if (meta && meta[`ship_${key}`]) address[key] = meta[`ship_${key}`];
+    });
+    return Object.keys(address).length ? address : null;
+};
+
+// the delivery address Stripe itself collected at checkout, for callers that sent none
+const collectedAddress = (session) => {
+    const shipping = session.shipping_details
+        || (session.collected_information && session.collected_information.shipping_details);
+    if (!shipping) return null;
+    const line = shipping.address || {};
+    const details = [shipping.name, line.line1, line.line2].filter(Boolean).join(', ');
+    return {
+        details: details || '',
+        phone: shipping.phone || (session.customer_details && session.customer_details.phone) || '',
+        city: line.city || '',
+        postalCode: line.postalCode || '',
+    };
+};
 
 
 
@@ -146,8 +196,13 @@ const chekoutSession=asyncHandler(async(req,res,next)=>{
 
     // 2) get order price dependent on cart price if(coupon applied)
     const cartPrice=cart.totalPriceAfterDiscount?cart.totalPriceAfterDiscount:cart.totalCartPrice
-    const totalOrderPrice=cartPrice+taxPrice+shippingPrice
+    // totalPriceAfterDiscount is stored as a string, so add as numbers
+    const totalOrderPrice=Number(cartPrice)+taxPrice+shippingPrice
 
+    const stripe=getStripe();
+    if(!stripe){
+        return next(new ApiError('card payments are not configured on this server',503));
+    }
 
     // 3) create stripe checkout session
     const session = await stripe.checkout.sessions.create({
@@ -157,16 +212,22 @@ const chekoutSession=asyncHandler(async(req,res,next)=>{
             product_data: {
                 name: req.user.name,
             },
-            unit_amount: totalOrderPrice * 100,
+            unit_amount: Math.round(totalOrderPrice * 100),
           },
           quantity: 1,
         }],
         mode: 'payment',
-        success_url: `/`,
-        cancel_url: `/order/paymethoud`,
+        success_url: `${frontendBaseUrl()}/user/allorders?session_id={CHECKOUT_SESSION_ID}`,
+        cancel_url: `${frontendBaseUrl()}/order/paymethoud`,
         customer_email: req.user.email,
         client_reference_id: req.params.cartId,
-        metadata: req.body.shippingAddress,
+        // the shop's own checkout page does not send an address, so Stripe collects it
+        shipping_address_collection: { allowed_countries: ['EG'] },
+        metadata: {
+            user_id: String(req.user._id),
+            cart_id: String(cart._id),
+            ...addressToMetadata(req.body && req.body.shippingAddress),
+        },
       });
       
 
@@ -179,11 +240,31 @@ const chekoutSession=asyncHandler(async(req,res,next)=>{
 
 const createCardOrder = async (session) => {
   const cartId = session.client_reference_id;
-  const shippingAddress = session.metadata;
-  const oderPrice = session.amount_total / 100;
+  const meta = session.metadata || {};
+  const oderPrice = (session.amount_total || 0) / 100;
+
+  if (!cartId) {
+    console.error('card order: the session has no cart reference', session.id);
+    return null;
+  }
+  // Stripe retries a webhook, so one paid session must never become two orders
+  const alreadyCreated = await Order.findOne({ stripeSessionId: session.id });
+  if (alreadyCreated) return alreadyCreated;
 
   const cart = await Cart.findById(cartId);
-  const user = await User.findOne({ email: session.customer_email });
+  if (!cart) {
+    console.error('card order: the cart no longer exists', cartId);
+    return null;
+  }
+  const user = meta.user_id
+    ? await User.findById(meta.user_id)
+    : await User.findOne({ email: session.customer_email });
+  if (!user) {
+    console.error('card order: no user for this session', session.id);
+    return null;
+  }
+
+  const shippingAddress = metadataToAddress(meta) || collectedAddress(session) || {};
 
   // 3) Create order with default paymentMethodType card
   const order = await Order.create({
@@ -194,6 +275,7 @@ const createCardOrder = async (session) => {
     isPaid: true,
     paidAt: Date.now(),
     paymentMethodType: 'card',
+    stripeSessionId: session.id,
   });
 
   // 4) After creating order, decrement product quantity, increment product sold
@@ -217,13 +299,22 @@ const createCardOrder = async (session) => {
 //@access   Protected/User
 const webhookCheckout=asyncHandler(async(req, res, next) => {
   const sig = req.headers['stripe-signature'];
+  // STRIPE_WEBHOOK_SECRET is the documented name; the old misspelling is still
+  // read so an existing Render setting keeps working until it is renamed.
+  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET || process.env.STRIPE_WBHOOK_SECRET;
+  const stripe = getStripe();
   let event;
+
+  if (!stripe || !webhookSecret) {
+    console.error('stripe webhook: missing STRIPE_SECRET or STRIPE_WEBHOOK_SECRET');
+    return res.status(500).send('Webhook is not configured');
+  }
 
   try {
     event = stripe.webhooks.constructEvent(
       req.body,
       sig,
-      process.env.STRIPE_WBHOOK_SECRET
+      webhookSecret
     );
   } catch (err) {
     return res.status(400).send(`Webhook Error: ${err.message}`);
@@ -232,8 +323,12 @@ const webhookCheckout=asyncHandler(async(req, res, next) => {
   
 
   if (event.type === 'checkout.session.completed') {
-    //  Create order
-    createCardOrder(event.data.object);
+    //  Create order; a failure here must not turn into an unhandled rejection
+    try {
+      await createCardOrder(event.data.object);
+    } catch (err) {
+      console.error('card order could not be created:', err && err.message);
+    }
   }
 
   res.status(200).json({ received: true });
