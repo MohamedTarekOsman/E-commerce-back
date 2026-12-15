@@ -1,6 +1,7 @@
 const Joi = require('joi');
 const CategoryModel = require('../../models/categoryModel');
 const SubCategory = require('../../models/subCategoryModel');
+const ProductModel = require('../../models/productModel');
 const ApiError = require('../ApiError');
 
 const isId = (value, helpers) => {
@@ -16,9 +17,14 @@ const validationChildrenForCreateProduct =async(req, res,next) => {
     const subcategorybelongsTo=await SubCategory.find({category:req.body.category})
     const subcategoryIds = subcategory.map(subcategory => subcategory._id.toString());
     const subcategorypartofCategory = subcategorybelongsTo.map(subcategory => subcategory._id.toString());
-    if(req.body.priceAfterDiscount){
-        if(req.body.priceAfterDiscount>req.body.price){
-            return next(new ApiError(`PriceAfterDiscount must be lower than Price`,404));
+    // multipart form fields arrive as strings, so they must be compared as numbers:
+    // "9999" > "10999" is true as a string and used to reject a perfectly valid discount
+    const hasDiscount = req.body.priceAfterDiscount !== undefined && req.body.priceAfterDiscount !== '';
+    const discountPrice = Number(req.body.priceAfterDiscount);
+    const fullPrice = Number(req.body.price);
+    if(hasDiscount && Number.isFinite(discountPrice) && Number.isFinite(fullPrice)){
+        if(discountPrice>fullPrice){
+            return next(new ApiError(`PriceAfterDiscount must be lower than Price`,400));
         }
     }
     if(Array.isArray(req.body.subCategory)){
@@ -118,7 +124,7 @@ const getProductValidator = (req, res, next) => {
         next();
     }
 };
-const updateProductValidator = (req, res, next) => {
+const updateProductValidator = async (req, res, next) => {
     const id = req.params.id;
     const schema = Joi.object({
         id: Joi.string().custom(isId, 'custom validation').required(),
@@ -131,9 +137,26 @@ const updateProductValidator = (req, res, next) => {
     const result = schema.validate({ id }, options);
     if (result.error) {
         return res.status(400).json(result.error.details);
-    } else {
-        next();
     }
+
+    // same numeric rule as create: a discount above the price is refused
+    const hasDiscount = req.body.priceAfterDiscount !== undefined && req.body.priceAfterDiscount !== '';
+    const hasPrice = req.body.price !== undefined && req.body.price !== '';
+    if (hasDiscount || hasPrice) {
+        let fullPrice = Number(req.body.price);
+        if (!hasPrice) {
+            const existing = await ProductModel.findById(id);
+            if (!existing) {
+                return res.status(404).json({ status: 'fail', message: `there is no product with this id : ${id}` });
+            }
+            fullPrice = existing.price;
+        }
+        const discountPrice = Number(req.body.priceAfterDiscount);
+        if (hasDiscount && Number.isFinite(discountPrice) && Number.isFinite(fullPrice) && discountPrice > fullPrice) {
+            return res.status(400).json({ status: 'fail', message: 'priceAfterDiscount must be lower than price' });
+        }
+    }
+    next();
 };
 const deleteProductValidator = (req, res, next) => {
     const id = req.params.id;
