@@ -1,4 +1,5 @@
 const asyncHandler = require('express-async-handler');
+const mongoose = require('mongoose');
 const Cart = require("../models/cartModel");
 const Product = require("../models/productModel");
 const Coupon = require("../models/couponModel");
@@ -20,8 +21,20 @@ const calcTotalPrice=(cart) => {
 //@route    POST /api/v1/cart
 //@access   Private/User
 const addProductToCart =asyncHandler(async(req,res,next)=>{
+    const { productId, color } = req.body;
 
-    const product =await Product.findById(req.body.productId)
+    // a missing or malformed product id is the caller's mistake, not a server error
+    if(!productId){
+        return next(new ApiError('productId is required',400))
+    }
+    if(!mongoose.Types.ObjectId.isValid(productId)){
+        return next(new ApiError('invalid product id',400))
+    }
+    const product =await Product.findById(productId)
+    if(!product){
+        return next(new ApiError('there is no product with this id',404))
+    }
+
     // 1) get cart for logged user
     let cart=await Cart.findOne({user:req.user._id});
 
@@ -30,14 +43,14 @@ const addProductToCart =asyncHandler(async(req,res,next)=>{
         cart=await Cart.create({
             user:req.user._id,
             cartItems:[{
-                product:req.body.productId,
-                color:req.body.color,
+                product:productId,
+                color:color,
                 price:product.priceAfterDiscount?product.priceAfterDiscount:product.price
             }]
         })
 
     }else{
-        const productindex = await cart.cartItems.findIndex((item)=>item.product.toString()===req.body.productId && item.color===req.body.color)
+        const productindex = await cart.cartItems.findIndex((item)=>item.product.toString()===productId && item.color===color)
         
         //product is already exists in cart, update product quantity
         if(productindex>-1){
@@ -47,8 +60,8 @@ const addProductToCart =asyncHandler(async(req,res,next)=>{
         }else{
             //product not exists in cart, push product to cartItems array
             cart.cartItems.push({
-                product:req.body.productId,
-                color:req.body.color,
+                product:productId,
+                color:color,
                 price:product.priceAfterDiscount?product.priceAfterDiscount:product.price
             })
         }
@@ -80,9 +93,16 @@ const getLoggedUserCart =asyncHandler(async(req,res,next)=>{
 //@route    DELETE /api/v1/cart/:itemId
 //@access   Private/User
 const removeSpecificCartItem =asyncHandler(async(req,res,next)=>{
-    const cart =await Cart.findOneAndUpdate({user:req.user._id},{
-        $pull:{cartItems:{_id:req.params.itemId}}
-    },{new:true,runValidators:true});
+    const cart =await Cart.findOne({user:req.user._id});
+    if(!cart){
+        return next(new ApiError("there is no cart for this user",404))
+    }
+
+    const itemsBefore=cart.cartItems.length;
+    cart.cartItems=cart.cartItems.filter((item)=>item._id.toString()!==req.params.itemId);
+    if(cart.cartItems.length===itemsBefore){
+        return next(new ApiError("there is no item with this id in your cart",404))
+    }
 
     calcTotalPrice(cart)
     await cart.save()
@@ -135,11 +155,14 @@ const applyCoupon =asyncHandler(async(req,res,next)=>{
   });
 
   if (!coupon) {
-    return next(new ApiError(`Coupon is invalid or expired`));
+    return next(new ApiError(`Coupon is invalid or expired`,400));
   }
 
   // 2) Get logged user cart to get total cart price
   const cart = await Cart.findOne({ user: req.user._id });
+  if (!cart) {
+    return next(new ApiError("there is no cart for this user",404));
+  }
 
   const totalPrice = cart.totalCartPrice;
 
