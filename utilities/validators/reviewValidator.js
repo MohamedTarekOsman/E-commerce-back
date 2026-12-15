@@ -1,5 +1,6 @@
 const Joi = require('joi');
 const Review =require('../../models/reviewModel');
+const Product =require('../../models/productModel');
 
 const isId = (value, helpers) => {
     if (typeof(value)!=='string'||value.length!==24) {
@@ -29,6 +30,11 @@ const createReviewValidator=async(req, res, next)=> {
       abortEarly: false, // include all errors
       allowUnknown: true, // ignore unknown props
       stripUnknown: true, // remove unknown props
+    }
+
+    const product=await Product.findById(req.body.product)
+    if(!product){
+        return res.status(404).json({status:'fail',message:'there is no product with this id'})
     }
 
     const review=await Review.findOne({user:req.user._id,product:req.body.product})
